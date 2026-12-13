@@ -168,7 +168,9 @@ make check                  # vet + golangci-lint + test + govulncheck по вс
 ```bash
 services/deploy/install.sh                 # все службы
 services/deploy/install.sh recorder tbot   # только эти
-sudo systemctl disable --now cbr-tbot      # выключить службу
+services/deploy/stop.sh                    # остановить все службы (или перечисленные); автозапуск остаётся
+services/deploy/disable.sh                 # отключить автозапуск всех служб (или перечисленных); работающие не останавливает
+sudo systemctl disable --now cbr-tbot      # выключить одну службу: остановить и отключить автозапуск
 tail -f ~/.cbr/logs/recorder.log
 ```
 

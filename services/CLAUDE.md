@@ -9,7 +9,7 @@
 
 Общее для всех модулей лежит в `services/`: `Makefile` (цель по всем `MODULES`), `common.mk` (цели модуля,
 подключается из `<модуль>/Makefile` с `SERVICE`/`RUN_ARGS`), `.golangci.yml` (golangci-lint находит его из
-подпапок), `dev.sh` (локальный запуск), `dev_probe.sh` (hlsprobe с настройками dev), `deploy/` (`install.sh` + `logrotate.conf`).
+подпапок), `dev.sh` (локальный запуск), `dev_probe.sh` (hlsprobe с настройками dev), `deploy/` (`install.sh` + `logrotate.conf`; `stop.sh [служба…]` — `systemctl stop`, `disable.sh [служба…]` — `systemctl disable` без остановки).
 
 | Модуль | Пакеты |
 |--------|--------|
@@ -88,7 +88,7 @@ CBR_HOME=~/cbr-dev make -C tbot run   # одну службу через go run
 - Новый интерфейс управления = новый модуль: пишет `watchlist`, читает `events` со своим `Consumer` в `cursors`.
 - У службы свой `~/.cbr/config/<служба>.json` (`config.example.json` в папке модуля, подкоманда `<служба> config` через `core/configcli`), бинарник `cmd/<служба>`,
   unit `cbr-<служба>.service`, лог `logs/<служба>.log`. Новую службу добавить в `deploy/install.sh` (`ALL_SERVICES`,
-  `preflight`), `dev.sh` (`ALL_SERVICES`, `ready`, `args`), `Makefile` (`MODULES`) и бинарники в корневой `.gitignore`.
+  `preflight`), `deploy/stop.sh` и `deploy/disable.sh` (`ALL_SERVICES`), `dev.sh` (`ALL_SERVICES`, `ready`, `args`), `Makefile` (`MODULES`) и бинарники в корневой `.gitignore`.
 - `log/slog`, остановка через `context`, без глобального состояния; комментарии и документация на русском;
   тесты рядом с кодом, база в тестах — настоящая SQLite во временной папке.
 - Схема базы и протокол «api/tbot ждут recorder» общие для всех служб — на сервере обновлять службы вместе
