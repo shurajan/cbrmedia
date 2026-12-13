@@ -55,6 +55,8 @@ This software is provided for recording streams that you own or that you are exp
 - **События** в журнал: `recording_started`, `recording_finished`, `recording_failed`, `user_disabled`, `user_removed`, `user_rejected`.
   События старше 30 дней удаляются.
 - **Проверка TLS-сертификатов отключена** для опроса и скачивания (при старте пишется предупреждение).
+- **Заголовки браузера**: к запросам к status API и CDN добавляются заголовки Chrome 120 (`User-Agent`, `Accept`,
+  `sec-ch-ua*`, `sec-fetch-*` и др.; `core/statusapi`). TLS- и HTTP/2-отпечатки при этом остаются от Go.
 
 ## Диагностика: `hlsprobe`
 

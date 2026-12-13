@@ -17,6 +17,8 @@ import (
 
 	coreconfig "cbr/core/config"
 	"cbr/core/netdial"
+
+	"github.com/imroc/req/v3"
 )
 
 // Room — состояние комнаты пользователя по данным status API.
@@ -128,6 +130,29 @@ func parseRetryAfter(v string, now time.Time) time.Duration {
 	return 0
 }
 
+// chromeTransport добавляет к запросу заголовки браузера Chrome, которых в нём ещё нет.
+type chromeTransport struct {
+	*http.Transport
+	headers http.Header
+}
+
+// RoundTrip дополняет копию запроса заголовками Chrome и отправляет её через вложенный транспорт.
+func (t *chromeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+
+	if r.Header == nil {
+		r.Header = make(http.Header)
+	}
+
+	for key, values := range t.headers {
+		if _, exists := r.Header[key]; !exists {
+			r.Header[key] = append([]string(nil), values...)
+		}
+	}
+
+	return t.Transport.RoundTrip(r)
+}
+
 // NewHTTPClient создаёт HTTP-клиент для status API или CDN (скачивание стримов в recorder)
 // с подключением conn: напрямую, через прокси или через сетевой интерфейс (core/netdial).
 // purpose — назначение клиента для лога ("status API", "CDN").
@@ -135,18 +160,31 @@ func parseRetryAfter(v string, now time.Time) time.Duration {
 // Таймауты покрывают установку соединения и ожидание заголовков, но не чтение
 // тела, поэтому долгие загрузки сегментов не прерываются.
 // Проверка TLS-сертификатов отключена.
-func NewHTTPClient(conn coreconfig.Connection, purpose string, log *slog.Logger) (*http.Client, error) {
+func NewHTTPClient(
+	conn coreconfig.Connection,
+	purpose string,
+	log *slog.Logger,
+) (*http.Client, error) {
 	transport := &http.Transport{
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 		IdleConnTimeout:       90 * time.Second,
-		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // осознанно: см. recorder/README.md
+		TLSClientConfig: &tls.Config{
+			InsecureSkipVerify: true, //nolint:gosec // осознанно: см. recorder/README.md
+		},
 	}
-	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+
+	dialer := &net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+
 	if err := netdial.Configure(transport, dialer, conn); err != nil {
 		return nil, fmt.Errorf("%s connection: %w", purpose, err)
 	}
+
 	log.Warn("TLS verification is DISABLED", "for", purpose)
+
 	switch kind, target := netdial.Describe(conn); kind {
 	case coreconfig.ConnectionProxy:
 		log.Info("using proxy", "for", purpose, "proxy", target)
@@ -156,5 +194,13 @@ func NewHTTPClient(conn coreconfig.Connection, purpose string, log *slog.Logger)
 		log.Info("using direct connection", "for", purpose)
 	}
 
-	return &http.Client{Transport: transport}, nil
+	// Получаем готовые заголовки Chrome.
+	headers := req.C().ImpersonateChrome().Headers.Clone()
+
+	return &http.Client{
+		Transport: &chromeTransport{
+			Transport: transport,
+			headers:   headers,
+		},
+	}, nil
 }
