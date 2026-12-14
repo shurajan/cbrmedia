@@ -55,8 +55,9 @@ This software is provided for recording streams that you own or that you are exp
 - **События** в журнал: `recording_started`, `recording_finished`, `recording_failed`, `user_disabled`, `user_removed`, `user_rejected`.
   События старше 30 дней удаляются.
 - **Проверка TLS-сертификатов отключена** для опроса и скачивания (при старте пишется предупреждение).
-- **Заголовки браузера**: к запросам к status API и CDN добавляются заголовки Chrome 120 (`User-Agent`, `Accept`,
-  `sec-ch-ua*`, `sec-fetch-*` и др.; `core/statusapi`). TLS- и HTTP/2-отпечатки при этом остаются от Go.
+- **Имперсонация Chrome**: запросы к status API и CDN идут с полной имперсонацией Chrome 133 (`core/statusapi`):
+  заголовки (`User-Agent`, `Accept`, `sec-ch-ua*`, `sec-fetch-*` и др.), TLS-отпечаток (utls), настройки HTTP/2
+  и порядок заголовков — как у браузера. JS-челленджи (Cloudflare Turnstile и подобные) это не решает.
 
 ## Диагностика: `hlsprobe`
 

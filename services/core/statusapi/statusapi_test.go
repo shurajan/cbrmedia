@@ -6,11 +6,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	coreconfig "cbr/core/config"
+	"cbr/core/netdial"
 )
 
 var discard = slog.New(slog.DiscardHandler)
@@ -100,6 +103,139 @@ func TestStatusClientTimesOutOnStalledBody(t *testing.T) {
 	if took := time.Since(start); took > 2*time.Second {
 		t.Errorf("Fetch took %v, timeout ignored", took)
 	}
+}
+
+// TestChromeTransportHeaders: заголовки Chrome дописываются, уже заданные не трогаются,
+// исходный запрос не мутируется.
+func TestChromeTransportHeaders(t *testing.T) {
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+	}))
+	defer srv.Close()
+
+	rt := &chromeTransport{
+		RoundTripper: http.DefaultTransport,
+		headers:      http.Header{"User-Agent": {"chrome"}, "Accept": {"text/html"}},
+	}
+	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("User-Agent", "custom")
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+
+	if got.Get("User-Agent") != "custom" {
+		t.Errorf("User-Agent = %q, must keep the existing one", got.Get("User-Agent"))
+	}
+	if got.Get("Accept") != "text/html" {
+		t.Errorf("Accept = %q, chrome header not added", got.Get("Accept"))
+	}
+	if req.Header.Get("Accept") != "" {
+		t.Error("RoundTrip must not mutate the original request")
+	}
+}
+
+// TestNewHTTPClientChromeHeaders: клиент действительно шлёт заголовки Chrome.
+func TestNewHTTPClientChromeHeaders(t *testing.T) {
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+	}))
+	defer srv.Close()
+
+	c, err := NewHTTPClient(coreconfig.Connection{}, "test", discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+
+	if got.Get("User-Agent") != chromeUA {
+		t.Errorf("User-Agent = %q, want %q", got.Get("User-Agent"), chromeUA)
+	}
+	if got.Get("Sec-Ch-Ua") != chromeSecChUa {
+		t.Errorf("Sec-Ch-Ua = %q, want %q", got.Get("Sec-Ch-Ua"), chromeSecChUa)
+	}
+	if got.Get("Accept-Language") != "en-US,en;q=0.9" {
+		t.Errorf("Accept-Language = %q", got.Get("Accept-Language"))
+	}
+}
+
+// TestNewHTTPClientHTTP2: по TLS клиент договаривается об HTTP/2 (отпечаток utls + ALPN).
+func TestNewHTTPClientHTTP2(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "ok")
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	c, err := NewHTTPClient(coreconfig.Connection{}, "test", discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.ProtoMajor != 2 {
+		t.Errorf("protocol = %s, want HTTP/2", resp.Proto)
+	}
+}
+
+// TestNewHTTPClientProxy: прокси из секции подключения действует и на req-транспорте.
+func TestNewHTTPClientProxy(t *testing.T) {
+	var proxied atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { proxied.Add(1) }))
+	defer proxy.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+
+	conn := coreconfig.Connection{Connection: coreconfig.ConnectionProxy, Proxy: proxy.URL}
+	c, err := NewHTTPClient(conn, "test", discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if proxied.Load() != 1 {
+		t.Errorf("proxied = %d, want 1", proxied.Load())
+	}
+}
+
+// TestNewHTTPClientInterface: привязка к интерфейсу работает и на req-транспорте.
+func TestNewHTTPClientInterface(t *testing.T) {
+	loopback := netdial.LoopbackInterface()
+	if loopback == "" || (runtime.GOOS != "linux" && runtime.GOOS != "darwin") {
+		t.Skip("no loopback interface or binding is not supported on this OS")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "ok")
+	}))
+	defer srv.Close()
+
+	conn := coreconfig.Connection{Connection: coreconfig.ConnectionInterface, Interface: loopback}
+	c, err := NewHTTPClient(conn, "test", discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("request through %s: %v", loopback, err)
+	}
+	_ = resp.Body.Close()
 }
 
 func TestParseRetryAfter(t *testing.T) {

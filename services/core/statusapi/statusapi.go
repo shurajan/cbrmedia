@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -19,6 +18,7 @@ import (
 	"cbr/core/netdial"
 
 	"github.com/imroc/req/v3"
+	utls "github.com/refraction-networking/utls"
 )
 
 // Room — состояние комнаты пользователя по данным status API.
@@ -132,8 +132,15 @@ func parseRetryAfter(v string, now time.Time) time.Duration {
 
 // chromeTransport добавляет к запросу заголовки браузера Chrome, которых в нём ещё нет.
 type chromeTransport struct {
-	*http.Transport
+	http.RoundTripper
 	headers http.Header
+}
+
+// CloseIdleConnections пробрасывается вложенному транспорту, если он это умеет.
+func (t *chromeTransport) CloseIdleConnections() {
+	if ci, ok := t.RoundTripper.(interface{ CloseIdleConnections() }); ok {
+		ci.CloseIdleConnections()
+	}
 }
 
 // RoundTrip дополняет копию запроса заголовками Chrome и отправляет её через вложенный транспорт.
@@ -150,12 +157,23 @@ func (t *chromeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 
-	return t.Transport.RoundTrip(r)
+	return t.RoundTripper.RoundTrip(r)
 }
+
+// Заголовки под версию Chrome из utls.HelloChrome_Auto: ImpersonateChrome в req
+// пришпилен к Chrome 120, TLS-профиль переопределяется на более свежий, а
+// User-Agent и sec-ch-ua синхронизируются с ним вручную.
+const (
+	chromeUA      = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+	chromeSecChUa = `"Not A(Brand";v="8", "Chromium";v="133", "Google Chrome";v="133"`
+)
 
 // NewHTTPClient создаёт HTTP-клиент для status API или CDN (скачивание стримов в recorder)
 // с подключением conn: напрямую, через прокси или через сетевой интерфейс (core/netdial).
 // purpose — назначение клиента для лога ("status API", "CDN").
+//
+// Клиент полностью имперсонирует Chrome: TLS-отпечаток (utls), настройки HTTP/2 и
+// порядок заголовков — из req, сами заголовки дописывает chromeTransport.
 //
 // Таймауты покрывают установку соединения и ожидание заголовков, но не чтение
 // тела, поэтому долгие загрузки сегментов не прерываются.
@@ -165,23 +183,35 @@ func NewHTTPClient(
 	purpose string,
 	log *slog.Logger,
 ) (*http.Client, error) {
-	transport := &http.Transport{
-		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
-		IdleConnTimeout:       90 * time.Second,
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: true, //nolint:gosec // осознанно: см. recorder/README.md
-		},
-	}
-
-	dialer := &net.Dialer{
-		Timeout:   15 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
-
-	if err := netdial.Configure(transport, dialer, conn); err != nil {
+	dialer, err := netdial.Dialer(conn)
+	if err != nil {
 		return nil, fmt.Errorf("%s connection: %w", purpose, err)
 	}
+	dialer.Timeout = 15 * time.Second
+	dialer.KeepAlive = 30 * time.Second
+
+	proxyFn, err := netdial.ProxyFunc(conn)
+	if err != nil {
+		return nil, fmt.Errorf("%s connection: %w", purpose, err)
+	}
+
+	rc := req.C().ImpersonateChrome().
+		SetTLSFingerprint(utls.HelloChrome_Auto).
+		DisableAutoDecode()
+	rc.SetCommonHeader("user-agent", chromeUA)
+	rc.SetCommonHeader("sec-ch-ua", chromeSecChUa)
+	rc.SetCommonHeader("accept-language", "en-US,en;q=0.9")
+
+	transport := rc.GetTransport()
+	transport.TLSClientConfig = &tls.Config{
+		InsecureSkipVerify: true, //nolint:gosec // осознанно: см. recorder/README.md
+		NextProtos:         []string{"h2", "http/1.1"},
+	}
+	transport.TLSHandshakeTimeout = 15 * time.Second
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	transport.IdleConnTimeout = 90 * time.Second
+	transport.Proxy = proxyFn
+	transport.DialContext = dialer.DialContext
 
 	log.Warn("TLS verification is DISABLED", "for", purpose)
 
@@ -194,13 +224,10 @@ func NewHTTPClient(
 		log.Info("using direct connection", "for", purpose)
 	}
 
-	// Получаем готовые заголовки Chrome.
-	headers := req.C().ImpersonateChrome().Headers.Clone()
-
 	return &http.Client{
 		Transport: &chromeTransport{
-			Transport: transport,
-			headers:   headers,
+			RoundTripper: transport,
+			headers:      rc.Headers.Clone(),
 		},
 	}, nil
 }
